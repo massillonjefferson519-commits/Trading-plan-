@@ -67,6 +67,34 @@ const CHECKLIST_ITEMS = [
   { key: "sl", label: "SL sur l'invalidation" },
   { key: "tp", label: "TP sur structure + liquidité" },
 ];
+
+const STRATEGIES = {
+  fvg: {
+    label: "FVG (liquidité)",
+    checklist: [
+      { key: "tendance", label: "Tendance claire sur H4/H1" },
+      { key: "liquidite", label: "Liquidité repérée (highs/lows)" },
+      { key: "raid", label: "Raid de liquidité visible" },
+      { key: "fvg", label: "FVG formé et marqué" },
+      { key: "retour", label: "Retour dans le FVG" },
+      { key: "confirmation", label: "Confirmation M15/M5 : englobante ou pinbar" },
+      { key: "sl", label: "SL sur l'invalidation" },
+      { key: "tp", label: "TP sur structure + liquidité" },
+    ],
+  },
+  chasse: {
+    label: "Chasse de liquidité (Daily)",
+    checklist: [
+      { key: "tendance_daily", label: "Tendance claire identifiée sur Daily (haussière/baissière)" },
+      { key: "liquidite_ext", label: "Liquidité externe repérée : haut et bas majeurs sur Daily" },
+      { key: "raid_visible", label: "Raid visible sur l'un des deux niveaux" },
+      { key: "raid_sens", label: "Raid dans le sens contraire de la tendance (chasse la liquidité faible)" },
+      { key: "confirmation", label: "Confirmation d'entrée via l'indicateur LRHS" },
+      { key: "sl", label: "SL sur l'invalidation du raid" },
+      { key: "tp", label: "TP sur la liquidité opposée" },
+    ],
+  },
+};
 const EMOTIONS = ["Confiant","Discipliné","Calme","Patient","Anxieux","Impatient","FOMO","Hésitant","Revanche","Frustré"];
 const RESULTS = [
   { key: "en_cours", label: "En cours", color: "#D4A24C" },
@@ -86,15 +114,22 @@ let state = {
   uploading: false,
 };
 
-function emptyChecklist(){ const c={}; CHECKLIST_ITEMS.forEach(i=>c[i.key]=false); return c; }
+function emptyChecklist(strategyKey){
+  const items = STRATEGIES[strategyKey].checklist;
+  const c = {};
+  items.forEach(i=>c[i.key]=false);
+  return c;
+}
 function emptyTrade(){
+  const strategy = "fvg";
   return {
     id: null,
     date: new Date().toISOString().slice(0,16),
+    strategy,
     marche: "",
     direction: "achat",
     timeframe: "H4 → M15",
-    checklist: emptyChecklist(),
+    checklist: emptyChecklist(strategy),
     result: "en_cours",
     rMultiple: "",
     emotions: [],
@@ -103,6 +138,25 @@ function emptyTrade(){
   };
 }
 function confluenceCount(c){ return Object.values(c).filter(Boolean).length; }
+function confluenceTotal(strategyKey){ return (STRATEGIES[strategyKey] || STRATEGIES.fvg).checklist.length; }
+function ringColorRatio(n, total){ const r = total ? n/total : 0; return r>=0.875 ? "#4FB286" : r>=0.5 ? "#D4A24C" : "#C97064"; }
+
+// Sesyon Lond ak New York, lè Ayiti (Ayiti swiv menm DST ak NY, kidonk NY toujou 8h-17h)
+function getSession(dateTimeLocalStr){
+  if(!dateTimeLocalStr) return null;
+  const parts = dateTimeLocalStr.split("T");
+  if(parts.length < 2) return null;
+  const [h, m] = parts[1].split(":").map(Number);
+  const minutes = h * 60 + m;
+  const londonStart = 3*60, londonEnd = 12*60;      // 3h00 - 12h00
+  const nyStart = 8*60, nyEnd = 17*60;               // 8h00 - 17h00
+  const inLondon = minutes >= londonStart && minutes < londonEnd;
+  const inNY = minutes >= nyStart && minutes < nyEnd;
+  if(inLondon && inNY) return { label: "Chevauchement Londres + New York", color: "#D4A24C" };
+  if(inNY) return { label: "New York", color: "#4FB286" };
+  if(inLondon) return { label: "Londres", color: "#8B98A9" };
+  return { label: "Hors session", color: "#C97064" };
+}
 function ringColor(n){ return n>=7 ? "#4FB286" : n>=4 ? "#D4A24C" : "#C97064"; }
 
 /* ---------- Storage ---------- */
@@ -165,8 +219,8 @@ function el(tag, attrs={}, children=[]){
   return node;
 }
 
-function ringSVG(count, size=44){
-  const stroke=4, r=(size-stroke)/2, c=2*Math.PI*r, pct=count/8, color=ringColor(count);
+function ringSVG(count, total=8, size=44){
+  const stroke=4, r=(size-stroke)/2, c=2*Math.PI*r, pct=total ? count/total : 0, color=ringColorRatio(count, total);
   const wrap = el("div",{style:`width:${size}px;height:${size}px;position:relative;`});
   wrap.innerHTML = `
     <svg width="${size}" height="${size}" style="transform:rotate(-90deg)">
@@ -175,7 +229,7 @@ function ringSVG(count, size=44){
         stroke-linecap="round" stroke-dasharray="${c}" stroke-dashoffset="${c*(1-pct)}"
         style="transition:stroke-dashoffset .4s ease"/>
     </svg>
-    <div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-family:'JetBrains Mono',monospace;font-size:12px;font-weight:600;">${count}/8</div>
+    <div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-family:'JetBrains Mono',monospace;font-size:11px;font-weight:600;">${count}/${total}</div>
   `;
   return wrap;
 }
@@ -241,6 +295,8 @@ function renderList(){
 }
 
 function tradeCard(trade){
+  const stratKey = trade.strategy && STRATEGIES[trade.strategy] ? trade.strategy : "fvg";
+  const total = confluenceTotal(stratKey);
   const count = confluenceCount(trade.checklist||{});
   const res = RESULTS.find(r=>r.key===trade.result) || RESULTS[0];
   const isBuy = trade.direction==="achat";
@@ -259,18 +315,25 @@ function tradeCard(trade){
   ]);
   const row2 = el("div",{class:"mono",style:"font-size:12px;color:var(--muted);margin-top:3px;"}, (trade.date||"").replace("T"," "));
   info.appendChild(row1); info.appendChild(row2);
+  info.appendChild(el("div",{style:"font-size:11px;color:var(--gold);margin-top:4px;"}, STRATEGIES[stratKey].label));
+  const sess = getSession(trade.date);
+  if(sess){
+    info.appendChild(el("div",{style:`font-size:11px;color:${sess.color};margin-top:2px;`}, sess.label));
+  }
   if(trade.emotions && trade.emotions.length){
     info.appendChild(el("div",{style:"font-size:11px;color:var(--faint);margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"}, trade.emotions.join(" · ")));
   }
 
   card.appendChild(thumb);
   card.appendChild(info);
-  card.appendChild(ringSVG(count));
+  card.appendChild(ringSVG(count, total));
   return card;
 }
 
 function renderForm(){
   const f = state.form;
+  if(!f.strategy || !STRATEGIES[f.strategy]) f.strategy = "fvg";
+  const total = confluenceTotal(f.strategy);
   const count = confluenceCount(f.checklist);
   const wrap = el("div");
 
@@ -278,13 +341,31 @@ function renderForm(){
     el("button",{style:"background:none;border:none;color:var(--muted);display:flex;align-items:center;gap:4px;font-size:14px;",
       onclick:()=>{ state.error=""; state.view="list"; render(); }},[el("span",{html:ICONS.back}), " Journal"]),
   ]);
-  header.appendChild(ringSVG(count,36));
+  header.appendChild(ringSVG(count,total,36));
   wrap.appendChild(header);
 
   const body = el("div",{style:"padding:16px 20px 4px;"});
   if(state.error){
     body.appendChild(el("div",{style:"padding:12px;background:#2A1418;border:1px solid var(--red);border-radius:10px;font-size:13px;color:#E8B4AC;margin-bottom:16px;"}, state.error));
   }
+
+  // Stratégie
+  body.appendChild(field("Stratégie", (()=>{
+    const row = el("div",{style:"display:flex;gap:6px;flex-wrap:wrap;"});
+    Object.entries(STRATEGIES).forEach(([key, strat])=>{
+      const active = f.strategy===key;
+      const chip = el("button",{class:"chip"+(active?" active":"")}, strat.label);
+      chip.addEventListener("click", ()=>{
+        if(f.strategy!==key){
+          f.strategy = key;
+          f.checklist = emptyChecklist(key);
+        }
+        render();
+      });
+      row.appendChild(chip);
+    });
+    return row;
+  })()));
 
   // Marché
   body.appendChild(field("Marché", (()=>{
@@ -305,9 +386,21 @@ function renderForm(){
 
   // Date
   body.appendChild(field("Date / heure", (()=>{
+    const wrapDate = el("div");
     const inp = el("input",{class:"input",type:"datetime-local",value:f.date});
-    inp.addEventListener("input", e=> f.date = e.target.value);
-    return inp;
+    const badge = el("div",{style:"margin-top:8px;"});
+    function renderBadge(){
+      badge.innerHTML = "";
+      const s = getSession(f.date);
+      if(s){
+        badge.appendChild(el("span",{style:`display:inline-block;font-size:12px;font-weight:600;color:${s.color};background:${s.color}22;padding:4px 10px;border-radius:20px;`}, `Session : ${s.label}`));
+      }
+    }
+    inp.addEventListener("input", e=>{ f.date = e.target.value; renderBadge(); });
+    renderBadge();
+    wrapDate.appendChild(inp);
+    wrapDate.appendChild(badge);
+    return wrapDate;
   })()));
 
   // Timeframe
@@ -358,9 +451,9 @@ function renderForm(){
   })()));
 
   // Checklist
-  body.appendChild(field(`Checklist de confluence — ${count}/8`, (()=>{
+  body.appendChild(field(`Checklist de confluence — ${count}/${total}`, (()=>{
     const col = el("div",{style:"display:flex;flex-direction:column;gap:6px;"});
-    CHECKLIST_ITEMS.forEach(item=>{
+    STRATEGIES[f.strategy].checklist.forEach(item=>{
       const done = f.checklist[item.key];
       const rowBtn = el("button",{class:"check-row"+(done?" done":""),
         onclick:()=>{ f.checklist[item.key] = !f.checklist[item.key]; render(); }},[
